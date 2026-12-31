@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rubik's Cube</title>
+<meta name="claude:search" content="A playable 3D Rubik's Cube puzzle. Scramble it, drag the stickers or use move buttons and keys to turn layers, and solve it against a timer. Includes undo, an auto-solver that animates a solution, and an optional melodic soundtrack.">
+<style>
+:root{--bg:#f4f1ec;--fg:#22201d;--card:#fff;--line:#d8d2c8;--accent:#2f5fd0}
+@media (prefers-color-scheme:dark){:root{--bg:#17181b;--fg:#eeeae4;--card:#23252a;--line:#3a3d44;--accent:#7ea2ff}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;padding:16px;gap:12px;min-height:100vh}
+button{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 12px;cursor:pointer}
+button:hover{border-color:var(--accent)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<style>h1{margin:0;font-size:22px}.stats{display:flex;gap:24px;font-variant-numeric:tabular-nums}.stats b{font-size:18px}#msg{min-height:20px;color:var(--accent);font-weight:600;text-align:center}</style>
+<h1>Rubik's Cube</h1>
+<div class="stats"><span>Time <b id="time">0.0</b></span><span>Moves <b id="count">0</b></span><span>Best <b id="best">–</b></span></div>
+<div id="msg" aria-live="polite">Press Scramble to start</div>
+
+<style>
+#stage{width:100%;max-width:460px;height:min(400px,90vw);perspective:1000px;touch-action:none;user-select:none;position:relative;cursor:grab}
+#cube{position:absolute;left:50%;top:50%;transform-style:preserve-3d}
+.cubie{position:absolute;width:var(--s);height:var(--s);margin:calc(var(--s)/-2);transform-style:preserve-3d}
+.face{position:absolute;inset:0;background:#111;border-radius:6px;padding:4px;backface-visibility:hidden}
+.face i{display:block;width:100%;height:100%;border-radius:7px}
+</style>
+<div id="stage"><div id="cube"></div></div>
+
+<style>.row{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;max-width:460px}.moves{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;width:100%;max-width:460px}.moves button{padding:8px 0;font-weight:600}p{max-width:460px;text-align:center;opacity:.75;margin:0;line-height:1.5}</style>
+<div class="row">
+<button id="scramble">Scramble</button><button id="undo">Undo</button><button id="solve">Auto-solve</button><button id="reset">Reset</button><button id="view">Reset view</button>
+</div>
+<div class="row" style="align-items:center"><button id="music" aria-pressed="false">♫ Play music</button><label>Volume <input id="vol" type="range" min="0" max="100" value="50"></label></div>
+<div id="sol" style="max-width:460px;text-align:center;line-height:1.8;font-family:ui-monospace,monospace"></div>
+<div class="moves" id="moves"></div>
+<p>Drag a sticker to turn its layer. Drag the background to rotate the whole cube.<br>Keys: U D L R F B M E S (hold Shift for counter-clockwise). ′ means counter-clockwise. Letters refer to the side facing you.</p>
+
+<script type="text/js-worker" id="solver">
+// Two-phase (Kociemba) solver. Faces: U R F D L B.
+const V={U:[0,-1,0],R:[1,0,0],F:[0,0,1],D:[0,1,0],L:[-1,0,0],B:[0,0,-1]};
+const CN='URF UFL ULB UBR DFR DLF DBL DRB'.split(' '),EN='UR UF UL UB DR DF DL DB FR FL BL BR'.split(' ');
+const pos=n=>[0,1,2].map(i=>[...n].reduce((a,f)=>a+V[f][i],0));
+// clockwise quarter turn of a face, seen from outside
+function turnV(f,v){const n=V[f],a=n.findIndex(x=>x),s=n[a],[x,y,z]=v;
+ return a===0?[x,-s*z,s*y]:a===1?[s*z,y,-s*x]:[-s*y,s*x,z];}
+const key=v=>v.map(x=>x+0).join();
+function baseMove(f){
+ const make=(names,mod)=>{const p=[],o=[];
+  names.forEach((n,i)=>{let q=pos(n),d=V[n[0]];
+   if(q.reduce((a,x,j)=>a+x*V[f][j],0)===1){q=turnV(f,q);d=turnV(f,d);}
+   const k=names.findIndex(m=>key(pos(m))===key(q));
+   p[k]=i;o[k]=[...names[k]].findIndex(c=>key(V[c])===key(d))%mod;});
+  return [p,o];};
+ const [cp,co]=make(CN,3),[ep,eo]=make(EN,2);return{cp,co,ep,eo};
+}
+const mul=(a,b)=>({cp:b.cp.map(i=>a.cp[i]),co:b.cp.map((i,k)=>(a.co[i]+b.co[k])%3),ep:b.ep.map(i=>a.ep[i]),eo:b.ep.map((i,k)=>(a.eo[i]+b.eo[k])%2)});
+const ID={cp:[0,1,2,3,4,5,6,7],co:Array(8).fill(0),ep:[0,1,2,3,4,5,6,7,8,9,10,11],eo:Array(12).fill(0)};
+const MOVES=[];
+for(const f of 'URFDLB'){const m=baseMove(f);let c=m;for(let t=1;t<4;t++){MOVES.push({f,t,c});c=mul(c,m);}}
+const ALL=MOVES.map((m,i)=>i),P2=ALL.filter(i=>'UD'.includes(MOVES[i].f)||MOVES[i].t===2);
+const perm=a=>{let r=0;for(let i=0;i<a.length;i++){let n=0;for(let j=i+1;j<a.length;j++)if(a[j]<a[i])n++;r=r*(a.length-i)+n;}return r;};
+const C=[];for(let n=0;n<13;n++){C[n]=[1];for(let k=1;k<=n;k++)C[n][k]=C[n-1][k-1]+(C[n-1][k]||0);}
+const enc={
+ twist:c=>c.co.slice(0,7).reduce((a,x)=>a*3+x,0),
+ flip:c=>c.eo.slice(0,11).reduce((a,x)=>a*2+x,0),
+ slice:c=>{let r=0,k=4;for(let i=11;i>=0;i--)if(c.ep[i]>=8){r+=C[11-i][5-k]||0;k--;}return r;},
+ cperm:c=>perm(c.cp),eperm:c=>perm(c.ep.slice(0,8)),sperm:c=>perm(c.ep.slice(8).map(x=>x-8))
+};
+function moveTable(e,size,moves){
+ const t=new Int32Array(size*18),reps=new Map([[e(ID),ID]]),q=[ID];
+ for(let h=0;h<q.length;h++){const c=q[h],i=e(c);
+  for(const m of moves){const d=mul(c,MOVES[m].c),j=e(d);t[i*18+m]=j;if(!reps.has(j)){reps.set(j,d);q.push(d);}}}
+ return t;
+}
+function prune(ta,a0,na,tb,b0,nb,moves){
+ const d=new Int8Array(na*nb).fill(-1);let q=[a0*nb+b0];d[q[0]]=0;
+ for(let depth=1;q.length;depth++){const nx=[];
+  for(const s of q){const a=s/nb|0,b=s%nb;
+   for(const m of moves){const u=ta[a*18+m]*nb+tb[b*18+m];if(d[u]<0){d[u]=depth;nx.push(u);}}}
+  q=nx;}
+ return d;
+}
+let T;
+function init(){
+ const tw=moveTable(enc.twist,2187,ALL),fl=moveTable(enc.flip,2048,ALL),sl=moveTable(enc.slice,495,ALL),
+  cp=moveTable(enc.cperm,40320,P2),ep=moveTable(enc.eperm,40320,P2),sp=moveTable(enc.sperm,24,P2),s0=enc.slice(ID);
+ T={tw,fl,sl,cp,ep,sp,s0,
+  p1:prune(tw,0,2187,sl,s0,495,ALL),p2:prune(fl,0,2048,sl,s0,495,ALL),
+  p3:prune(cp,0,40320,sp,0,24,P2),p4:prune(ep,0,40320,sp,0,24,P2)};
+}
+const AX={U:0,D:0,R:1,L:1,F:2,B:2},ORDER={U:0,D:1,R:0,L:1,F:0,B:1};
+const skip=(m,last)=>{if(last<0)return false;const a=MOVES[m].f,b=MOVES[last].f;return a===b||(AX[a]===AX[b]&&ORDER[a]<ORDER[b]);};
+function solve(start){
+ if(!T)init();
+ const path=[];
+ function two(c,sp2,ep,left,last){
+  if(Math.max(T.p3[c*24+sp2],T.p4[ep*24+sp2])>left)return false;
+  if(!left)return true;
+  for(const m of P2){if(skip(m,last))continue;path.push(m);
+   if(two(T.cp[c*18+m],T.sp[sp2*18+m],T.ep[ep*18+m],left-1,m))return true;path.pop();}
+  return false;
+ }
+ function one(tw,fl,sl,left,last){
+  if(Math.max(T.p1[tw*495+sl],T.p2[fl*495+sl])>left)return false;
+  if(!left){
+   if(tw||fl||sl!==T.s0)return false;
+   let c=start;for(const m of path)c=mul(c,MOVES[m].c);
+   const a=enc.cperm(c),b=enc.sperm(c),e=enc.eperm(c),n=path.length;
+   for(let d=0;d<=Math.min(18,31-n);d++)if(two(a,b,e,d,last))return true;
+   return false;
+  }
+  for(const m of ALL){if(skip(m,last))continue;path.push(m);
+   if(one(T.tw[tw*18+m],T.fl[fl*18+m],T.sl[sl*18+m],left-1,m))return true;path.pop();}
+  return false;
+ }
+ for(let d=0;d<=20;d++)if(one(enc.twist(start),enc.flip(start),enc.slice(start),d,-1))return path.map(i=>[MOVES[i].f,MOVES[i].t]);
+ return null;
+}
+// facelets: {c:[[letters per corner position]],e:[...]}
+onmessage=({data})=>{
+ const s={cp:[],co:[],ep:[],eo:[]};
+ data.c.forEach((l,i)=>{const o=l.findIndex(x=>x==='U'||x==='D');s.co[i]=o;
+  s.cp[i]=CN.findIndex(n=>n[1]===l[(o+1)%3]&&n[2]===l[(o+2)%3]&&n[0]===l[o]);});
+ data.e.forEach((l,i)=>{const a=EN.indexOf(l[0]+l[1]),b=EN.indexOf(l[1]+l[0]);s.ep[i]=a<0?b:a;s.eo[i]=a<0?1:0;});
+ postMessage(solve(s));
+};
+</script>
+
+<script>
+const $=id=>document.getElementById(id);
+const stage=$('stage'),cubeEl=$('cube');
+const S=Math.min(72,Math.floor(innerWidth/5.6));
+document.documentElement.style.setProperty('--s',S+'px');
+// Coordinates follow CSS: +x right, +y down, +z toward viewer.
+const FACES=[
+ {n:[1,0,0],c:'#d62b2b',t:'rotateY(90deg)'},
+ {n:[-1,0,0],c:'#ff8a14',t:'rotateY(-90deg)'},
+ {n:[0,-1,0],c:'#f7f7f7',t:'rotateX(90deg)'},
+ {n:[0,1,0],c:'#ffd500',t:'rotateX(-90deg)'},
+ {n:[0,0,1],c:'#12a44a',t:''},
+ {n:[0,0,-1],c:'#1757d6',t:'rotateY(180deg)'}];
+let cubies=[],pitch=-28,yaw=-35;
+const mulV=(M,v)=>M.map(r=>r[0]*v[0]+r[1]*v[1]+r[2]*v[2]);
+const mulM=(A,B)=>A.map(r=>[0,1,2].map(j=>r[0]*B[0][j]+r[1]*B[1][j]+r[2]*B[2][j]));
+function rot(axis,a){const c=Math.cos(a),s=Math.sin(a);
+ return axis===0?[[1,0,0],[0,c,-s],[0,s,c]]:axis===1?[[c,0,s],[0,1,0],[-s,0,c]]:[[c,-s,0],[s,c,0],[0,0,1]];}
+function css(cu,extra){
+ const R=extra?mulM(extra,cu.R):cu.R,p=cu.p.map(v=>v*S),t=extra?mulV(extra,p):p;
+ cu.el.style.transform=`matrix3d(${R[0][0]},${R[1][0]},${R[2][0]},0,${R[0][1]},${R[1][1]},${R[2][1]},0,${R[0][2]},${R[1][2]},${R[2][2]},0,${t[0]},${t[1]},${t[2]},1)`;
+}
+function build(){
+ cubeEl.innerHTML='';cubies=[];
+ for(let x=-1;x<2;x++)for(let y=-1;y<2;y++)for(let z=-1;z<2;z++){
+  const el=document.createElement('div');el.className='cubie';
+  const cu={el,p:[x,y,z],R:[[1,0,0],[0,1,0],[0,0,1]],stickers:[]};
+  for(const f of FACES){
+   const d=document.createElement('div');d.className='face';
+   d.style.transform=`${f.t} translateZ(${S/2}px)`;
+   if(f.n.some((v,i)=>v&&v===cu.p[i])){
+    const st=document.createElement('i');st.style.background=f.c;d.appendChild(st);
+    cu.stickers.push({n:f.n,c:f.c});d._cu=cu;d._n=f.n;
+   }
+   el.appendChild(d);
+  }
+  cubeEl.appendChild(el);cubies.push(cu);css(cu);
+ }
+}
+function view(){cubeEl.style.transform=`rotateX(${pitch}deg) rotateY(${yaw}deg)`;}
+
+// move queue
+let queue=[],busy=false,history=[],count=0,scrambled=false,start=0,timer=null,locked=false;
+function turn(m,kind){queue.push({...m,kind});next();}
+function next(){
+ if(busy||!queue.length)return;
+ busy=true;const m=queue.shift();
+ const layer=cubies.filter(c=>c.p[m.axis]===m.slice);
+ const dur=m.kind==='scramble'?70:m.kind==='auto'?260:160,t0=performance.now();
+ (function frame(now){
+  const k=Math.min(1,Math.max(0,(now-t0)/dur)),e=k*(2-k);
+  if(k<1){const M=rot(m.axis,m.dir*e*Math.PI/2);layer.forEach(c=>css(c,M));requestAnimationFrame(frame);return;}
+  const M=rot(m.axis,m.dir*Math.PI/2).map(r=>r.map(Math.round));
+  layer.forEach(c=>{c.p=mulV(M,c.p).map(v=>v+0);c.R=mulM(M,c.R);css(c);});
+  busy=false;done(m);next();
+ })(t0);
+}
+function done(m){
+ if(m.kind==='user'){
+  history.push(m);count++;
+  if(scrambled&&!timer){start=performance.now();timer=setInterval(tick,100);$('msg').textContent='Solving…';}
+ }else if(m.kind==='scramble')history.push(m);
+ else if(m.kind==='undo'){count++;}
+ else if(m.kind==='auto'){history.push(m);autoDone=autoMap[autoStep++]+1;showSol();}
+ $('count').textContent=count;
+ if(!queue.length){
+  locked=thinking;
+  if(m.kind==='auto'){if(solved())$('msg').textContent=`Auto-solved in ${labels.length} moves`;endAuto();}
+  if(solved()){
+   history=[];
+   if(scrambled&&m.kind!=='scramble'){
+    scrambled=false;
+    {const t=timer?(performance.now()-start)/1000:0;stop();$('time').textContent=t.toFixed(1);
+     $('msg').textContent=`Solved in ${t.toFixed(1)}s and ${count} moves! 🎉`;saveBest(t);}
+   }
+  }else if(m.kind==='scramble')$('msg').textContent='Your turn. Timer starts on your first move.';
+ }
+}
+function solved(){
+ const seen={};
+ return cubies.every(c=>c.stickers.every(s=>{const k=mulV(c.R,s.n).map(v=>v+0).join();return (seen[k]??=s.c)===s.c;}));
+}
+const tick=()=>$('time').textContent=((performance.now()-start)/1000).toFixed(1);
+function stop(){clearInterval(timer);timer=null;}
+function saveBest(t){if(!t)return;let b=+getBest();if(!b||t<b){try{localStorage.setItem('cubeBest',t)}catch{}showBest(t);}}
+function getBest(){try{return localStorage.getItem('cubeBest')}catch{return null}}
+function showBest(t){if(t)$('best').textContent=(+t).toFixed(1)+'s';}
+
+function resetAll(){autoTotal=0;autoStep=0;$('sol').textContent='';setSolveLabel();queue=[];history=[];count=0;scrambled=false;locked=false;stop();$('time').textContent='0.0';$('count').textContent=0;build();}
+$('reset').onclick=()=>{if(busy||thinking)return;resetAll();$('msg').textContent='Press Scramble to start';};
+$('scramble').onclick=()=>{
+ if(busy||thinking)return;resetAll();scrambled=true;locked=true;$('msg').textContent='Scrambling…';
+ let last=-1;
+ for(let i=0;i<22;i++){let a;do a=Math.random()*3|0;while(a===last);last=a;
+  const s=Math.random()<.5?-1:1;turn({axis:a,slice:s,dir:Math.random()<.5?-1:1},'scramble');}
+};
+$('undo').onclick=()=>{if(busy||locked||!history.length)return;const m=history.pop();turn({...m,dir:-m.dir},'undo');};
+$('view').onclick=()=>{pitch=-28;yaw=-35;view();};
+
+// letter moves, relative to the side facing you
+function letterMove(L,prime){
+ if(locked)return;
+ const q=((Math.round(yaw/90)%4)+4)%4;
+ const front=[[0,0,1],[-1,0,0],[0,0,-1],[1,0,0]][q];
+ const right=[[1,0,0],[0,0,1],[-1,0,0],[0,0,-1]][q];
+ const neg=v=>v.map(x=>-x||0);
+ const n={F:front,B:neg(front),R:right,L:neg(right),U:[0,-1,0],D:[0,1,0],M:neg(right),E:[0,1,0],S:front}[L];
+ const axis=n.findIndex(v=>v),sign=n[axis];
+ turn({axis,slice:'MES'.includes(L)?0:sign,dir:prime?-sign:sign},'user');
+}
+for(const prime of [false,true])for(const L of 'UDLRFB'){
+ const b=document.createElement('button');b.textContent=L+(prime?'′':'');b.onclick=()=>letterMove(L,prime);$('moves').appendChild(b);
+}
+addEventListener('keydown',e=>{
+ if(e.ctrlKey||e.metaKey||e.altKey)return;
+ const L=e.key.toUpperCase();
+ if(L.length===1&&'UDLRFBMES'.includes(L)){e.preventDefault();letterMove(L,e.shiftKey);}
+});
+
+// dragging
+let drag=null;
+stage.addEventListener('pointerdown',e=>{
+ const f=e.target.closest('.face');
+ drag={x:e.clientX,y:e.clientY,cu:f&&f._cu,n:f&&f._cu?mulV(f._cu.R,f._n):null};
+ stage.setPointerCapture(e.pointerId);
+});
+stage.addEventListener('pointermove',e=>{
+ if(!drag)return;
+ const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+ if(!drag.cu){
+  yaw+=dx*.5;pitch=Math.max(-65,Math.min(65,pitch-dy*.5));
+  drag.x=e.clientX;drag.y=e.clientY;view();return;
+ }
+ if(Math.hypot(dx,dy)<14||locked||busy)return;
+ const V=mulM(rot(0,pitch*Math.PI/180),rot(1,yaw*Math.PI/180));
+ const n=drag.n;let best=null;
+ for(let i=0;i<3;i++){if(n[i])continue;
+  for(const s of [1,-1]){
+   const d=[0,0,0];d[i]=s;const p=mulV(V,d);
+   const score=(p[0]*dx+p[1]*dy)/(Math.hypot(p[0],p[1])||1);
+   if(!best||score>best.score)best={d,score};
+  }
+ }
+ const d=best.d;
+ const w=[n[1]*d[2]-n[2]*d[1],n[2]*d[0]-n[0]*d[2],n[0]*d[1]-n[1]*d[0]];
+ const axis=w.findIndex(v=>v);
+ turn({axis,slice:drag.cu.p[axis],dir:Math.sign(w[axis])},'user');
+ drag=null;
+});
+addEventListener('pointerup',()=>drag=null);
+addEventListener('pointercancel',()=>drag=null);
+
+// auto-solve
+const DIR={U:[0,-1,0],R:[1,0,0],F:[0,0,1],D:[0,1,0],L:[-1,0,0],B:[0,0,-1]};
+const worker=new Worker(URL.createObjectURL(new Blob([$('solver').textContent],{type:'text/javascript'})));
+let thinking=false,autoTotal=0,autoDone=0,labels=[];
+function facelets(){
+ const at=v=>cubies.find(c=>c.p.join()===v.join());
+ const colour=(cu,d)=>cu.stickers.find(s=>mulV(cu.R,s.n).map(v=>v+0).join()===d.join()).c;
+ const face={};for(const f in DIR)face[colour(at(DIR[f]),DIR[f])]=f;
+ const read=n=>{const cu=at([0,1,2].map(i=>[...n].reduce((a,f)=>a+DIR[f][i],0)));return [...n].map(f=>face[colour(cu,DIR[f])]);};
+ return{c:'URF UFL ULB UBR DFR DLF DBL DRB'.split(' ').map(read),e:'UR UF UL UB DR DF DL DB FR FL BL BR'.split(' ').map(read)};
+}
+function showSol(){
+ $('sol').innerHTML=labels.map((l,i)=>i===autoDone-1?`<b style="color:var(--accent)">${l.t}</b>`:l.t).join(' ');
+}
+function setSolveLabel(){$('solve').textContent=thinking?'Thinking…':autoTotal?'Stop':'Auto-solve';}
+function endAuto(){autoTotal=0;locked=false;setSolveLabel();}
+$('solve').onclick=()=>{
+ if(thinking)return;
+ if(autoTotal){queue=[];const n=autoDone+(busy?1:0);endAuto();$('msg').textContent=`Stopped after ${n} turns`;return;}
+ if(busy||locked)return;
+ if(solved()){$('msg').textContent='Already solved. Scramble it first.';return;}
+ thinking=locked=true;autoStep=0;stop();scrambled=false;setSolveLabel();$('sol').textContent='';
+ $('msg').textContent='Working out a solution…';
+ worker.postMessage(facelets());
+};
+worker.onmessage=({data})=>{
+ thinking=false;
+ if(!data){endAuto();$('msg').textContent='Could not find a solution. Try Reset.';return;}
+ const list=[];
+ for(const [f,t] of data){
+  const n=DIR[f],axis=n.findIndex(v=>v),s=n[axis];
+  for(let k=0;k<(t===2?2:1);k++)list.push({axis,slice:s,dir:t===3?-s:s});
+ }
+ // a half turn animates as two quarter turns but is written once
+ let i=0;const map=[],text=[];
+ for(const [f,t] of data){text.push({t:f+(t===3?'′':t===2?'2':'')});for(let k=0;k<(t===2?2:1);k++)map.push(i);i++;}
+ labels=text;autoMap=map;autoDone=0;autoTotal=list.length;setSolveLabel();
+ $('msg').textContent=`Solving in ${data.length} moves…`;showSol();
+ list.forEach(m=>turn(m,'auto'));
+};
+let autoMap=[],autoStep=0;
+
+// soundtrack: an original loop generated in the browser
+let ac=null,master=null,musicTimer=null,step=0,when=0;
+const CHORDS=[[48,55,59,64],[45,52,55,60],[41,48,52,57],[43,50,55,59],[48,55,59,64],[40,47,50,55],[41,48,52,57],[43,50,53,59]];
+const MELODY=[76,0,79,0,83,81,79,0, 76,0,72,0,74,76,0,0, 72,0,76,81,0,79,76,0, 74,0,0,71,74,0,79,0,
+ 84,0,83,79,0,76,79,0, 74,0,71,0,67,71,74,0, 76,77,0,72,0,69,72,0, 74,0,79,0,77,0,74,0];
+const hz=n=>440*2**((n-69)/12);
+function note(n,t,len,gain,type){
+ const o=ac.createOscillator(),g=ac.createGain();o.type=type;o.frequency.value=hz(n);
+ g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(gain,t+Math.min(.05,len/4));g.gain.exponentialRampToValueAtTime(.001,t+len);
+ o.connect(g).connect(master);o.start(t);o.stop(t+len+.05);
+}
+function schedule(){
+ const eighth=60/84/2;
+ if(when<ac.currentTime)when=ac.currentTime+.05;
+ while(when<ac.currentTime+1){
+  const i=step%64,ch=CHORDS[i/8|0],k=i%8;
+  if(k===0){note(ch[0]-12,when,eighth*8,.22,'sine');ch.slice(1).forEach(n=>note(n,when,eighth*8.5,.05,'triangle'));}
+  note(ch[[0,1,2,3,2,1,2,3][k]]+12,when,eighth*1.8,.04,'sine');
+  if(MELODY[i])note(MELODY[i],when,eighth*2.5,.13,'triangle');
+  step++;when+=eighth;
+ }
+}
+const level=()=>$('vol').value/100*.8;
+$('vol').oninput=()=>{if(master)master.gain.value=level();};
+$('music').onclick=()=>{
+ const b=$('music');
+ if(musicTimer){clearInterval(musicTimer);musicTimer=null;master.disconnect();b.textContent='♫ Play music';b.setAttribute('aria-pressed','false');return;}
+ ac??=new (window.AudioContext||window.webkitAudioContext)();ac.resume();
+ master=ac.createGain();master.gain.value=level();master.connect(ac.destination);
+ step=0;when=0;schedule();musicTimer=setInterval(schedule,200);
+ b.textContent='❚❚ Pause music';b.setAttribute('aria-pressed','true');
+};
+
+build();view();showBest(getBest());
+const snap=()=>({c:cubies.map(c=>[c.p,c.R]),history,count,scrambled});
+function restore(d){
+ if(!d||!d.c)return;
+ d.c.forEach(([p,R],i)=>{cubies[i].p=p;cubies[i].R=R;css(cubies[i]);});
+ history=d.history;count=d.count;scrambled=d.scrambled;$('count').textContent=count;
+}
+window.claude?.hot?.snapshot(snap);
+window.claude?.hot?.ready?window.claude.hot.ready(restore):restore(window.claude?.hot?.data);
+</script>
+</body>
+</html>
